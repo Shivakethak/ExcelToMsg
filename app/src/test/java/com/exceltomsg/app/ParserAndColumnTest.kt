@@ -12,11 +12,11 @@ class ParserAndColumnTest {
 
     @Test
     fun csvParser_handlesQuotedCommasAndEscapedQuotes() {
-        val csv = """
-            Message,Mobile Number
-            "Hello, ""Rahul""",+919876543210
-            Welcome to our store,9876501234
-        """.trimIndent()
+        val csv = listOf(
+            "Message,Mobile Number",
+            "\"Hello, \"\"Rahul\"\"\",+919876543210",
+            "Welcome to our store,9876501234"
+        ).joinToString("\n")
 
         val rows = CsvParser.parse(csv)
         assertEquals(3, rows.size)
