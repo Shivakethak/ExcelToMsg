@@ -3,6 +3,7 @@ package com.exceltomsg.app
 import com.exceltomsg.app.data.CsvParser
 import com.exceltomsg.app.data.GoogleSheetFetcher
 import com.exceltomsg.app.model.ColumnDetector
+import com.exceltomsg.app.model.RowPairer
 import com.exceltomsg.app.sms.sanitizePhoneNumber
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -49,6 +50,63 @@ class ParserAndColumnTest {
         val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(rows, hasHeader)
         assertEquals(3, phoneCol)
         assertEquals(2, msgCol)
+    }
+
+    @Test
+    fun rowPairer_pairsPhoneFromSheet1WithMessageFromSheet3() {
+        val sheet1 = listOf(
+            listOf("Name", "Mobile"),
+            listOf("Ravi", "+919800000001"),
+            listOf("Meera", "+919800000002")
+        )
+        val sheet3 = listOf(
+            listOf("Campaign", "Message"),
+            listOf("Promo", "Hi Ravi, 20% off today!"),
+            listOf("Promo", "Hi Meera, 20% off today!")
+        )
+
+        val paired = RowPairer.pairRows(
+            phoneRawRows = sheet1,
+            phoneHasHeader = true,
+            phoneColIndex = 1,
+            messageRawRows = sheet3,
+            messageHasHeader = true,
+            messageColIndex = 1,
+            repeatSingleMessage = false
+        )
+
+        assertEquals(2, paired.size)
+        assertEquals("+919800000001", paired[0].phoneNumber)
+        assertEquals("Hi Ravi, 20% off today!", paired[0].message)
+        assertEquals("+919800000002", paired[1].phoneNumber)
+        assertEquals("Hi Meera, 20% off today!", paired[1].message)
+    }
+
+    @Test
+    fun rowPairer_repeatsSingleMessageAcrossMultiplePhoneNumbersWhenEnabled() {
+        val sheet1 = listOf(
+            listOf("Mobile"),
+            listOf("+919800000001"),
+            listOf("+919800000002")
+        )
+        val sheet3 = listOf(
+            listOf("Template"),
+            listOf("System maintenance tonight at 10 PM.")
+        )
+
+        val paired = RowPairer.pairRows(
+            phoneRawRows = sheet1,
+            phoneHasHeader = true,
+            phoneColIndex = 0,
+            messageRawRows = sheet3,
+            messageHasHeader = true,
+            messageColIndex = 0,
+            repeatSingleMessage = true
+        )
+
+        assertEquals(2, paired.size)
+        assertEquals("System maintenance tonight at 10 PM.", paired[0].message)
+        assertEquals("System maintenance tonight at 10 PM.", paired[1].message)
     }
 
     @Test

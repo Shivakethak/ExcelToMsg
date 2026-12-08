@@ -10,6 +10,7 @@ import com.exceltomsg.app.data.GoogleSheetFetcher
 import com.exceltomsg.app.data.XlsxParser
 import com.exceltomsg.app.model.ColumnDetector
 import com.exceltomsg.app.model.ContactMessageRow
+import com.exceltomsg.app.model.RowPairer
 import com.exceltomsg.app.model.RowSendStatus
 import com.exceltomsg.app.model.SendMode
 import com.exceltomsg.app.model.SheetTab
@@ -34,11 +35,16 @@ data class MainUiState(
     val isLoadingSheet: Boolean = false,
     val googleSheetUrl: String = "",
     val workbookData: WorkbookData? = null,
-    val selectedSheetIndex: Int = 0,
-    val hasHeader: Boolean = true,
+    val phoneSheetIndex: Int = 0,
+    val phoneHasHeader: Boolean = true,
     val phoneColIndex: Int = 0,
+    val phoneColumnHeaders: List<String> = emptyList(),
+    val messageSheetIndex: Int = 0,
+    val messageHasHeader: Boolean = true,
     val messageColIndex: Int = 1,
-    val columnHeaders: List<String> = emptyList(),
+    val messageColumnHeaders: List<String> = emptyList(),
+    val repeatSingleMessage: Boolean = false,
+    val canRepeatSingleMessage: Boolean = false,
     val rows: List<ContactMessageRow> = emptyList(),
     val selectCountInput: String = "",
     val rangeStartInput: String = "1",
@@ -158,158 +164,271 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val safeIndex = initialSheetIndex.coerceIn(0, workbookData.sheets.lastIndex)
-        activateSheet(workbookData = workbookData, sheetIndex = safeIndex)
-    }
-
-    fun selectSheet(sheetIndex: Int) {
-        if (_uiState.value.isSending) return
-        val workbook = _uiState.value.workbookData ?: return
-        if (sheetIndex !in workbook.sheets.indices) return
-        activateSheet(workbookData = workbook, sheetIndex = sheetIndex)
-    }
-
-    private fun activateSheet(workbookData: WorkbookData, sheetIndex: Int) {
-        val activeSheet = workbookData.sheets[sheetIndex]
-        if (activeSheet.rows.isEmpty()) {
-            _uiState.update {
-                it.copy(
-                    isLoadingSheet = false,
-                    workbookData = workbookData,
-                    selectedSheetIndex = sheetIndex,
-                    hasHeader = false,
-                    phoneColIndex = 0,
-                    messageColIndex = 0,
-                    columnHeaders = emptyList(),
-                    rows = emptyList(),
-                    selectCountInput = "0",
-                    rangeStartInput = "",
-                    rangeEndInput = "",
-                    sentCount = 0,
-                    failedCount = 0,
-                    totalToSend = 0,
-                    statusBanner = "Sheet '${activeSheet.name}' has no rows. Pick another sheet."
-                )
-            }
-            return
+        val initialSheet = workbookData.sheets[safeIndex]
+        val hasHeader = if (initialSheet.rows.isNotEmpty()) {
+            ColumnDetector.looksLikeHeader(initialSheet.rows.first())
+        } else {
+            false
         }
+        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(initialSheet.rows, hasHeader)
 
-        val hasHeader = ColumnDetector.looksLikeHeader(activeSheet.rows.first())
-        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(activeSheet.rows, hasHeader)
         rebuildRows(
             workbookData = workbookData,
-            sheetIndex = sheetIndex,
-            hasHeader = hasHeader,
+            phoneSheetIndex = safeIndex,
+            phoneHasHeader = hasHeader,
             phoneCol = phoneCol,
+            messageSheetIndex = safeIndex,
+            messageHasHeader = hasHeader,
             messageCol = msgCol,
+            repeatSingleMessage = false,
             selectAllByDefault = true
         )
     }
 
-    fun toggleHasHeader(hasHeader: Boolean) {
+    fun selectPhoneSheet(sheetIndex: Int) {
         val state = _uiState.value
+        if (state.isSending) return
         val workbook = state.workbookData ?: return
-        val activeSheet = workbook.sheets.getOrNull(state.selectedSheetIndex) ?: return
-        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(activeSheet.rows, hasHeader)
+        if (sheetIndex !in workbook.sheets.indices) return
+
+        val sheet = workbook.sheets[sheetIndex]
+        val hasHeader = if (sheet.rows.isNotEmpty()) {
+            ColumnDetector.looksLikeHeader(sheet.rows.first())
+        } else {
+            false
+        }
+        val phoneCol = ColumnDetector.detectSinglePhoneColumn(sheet.rows, hasHeader)
+
+        val msgHasHeader = if (sheetIndex == state.messageSheetIndex) hasHeader else state.messageHasHeader
         rebuildRows(
             workbookData = workbook,
-            sheetIndex = state.selectedSheetIndex,
-            hasHeader = hasHeader,
+            phoneSheetIndex = sheetIndex,
+            phoneHasHeader = hasHeader,
             phoneCol = phoneCol,
-            messageCol = msgCol,
+            messageSheetIndex = state.messageSheetIndex,
+            messageHasHeader = msgHasHeader,
+            messageCol = state.messageColIndex,
+            repeatSingleMessage = state.repeatSingleMessage,
             selectAllByDefault = true
         )
     }
 
-    fun swapColumns() {
+    fun selectMessageSheet(sheetIndex: Int) {
+        val state = _uiState.value
+        if (state.isSending) return
+        val workbook = state.workbookData ?: return
+        if (sheetIndex !in workbook.sheets.indices) return
+
+        val sheet = workbook.sheets[sheetIndex]
+        val hasHeader = if (sheet.rows.isNotEmpty()) {
+            ColumnDetector.looksLikeHeader(sheet.rows.first())
+        } else {
+            false
+        }
+        val msgCol = ColumnDetector.detectSingleMessageColumn(sheet.rows, hasHeader)
+
+        val phoneHasHeader = if (sheetIndex == state.phoneSheetIndex) hasHeader else state.phoneHasHeader
+        rebuildRows(
+            workbookData = workbook,
+            phoneSheetIndex = state.phoneSheetIndex,
+            phoneHasHeader = phoneHasHeader,
+            phoneCol = state.phoneColIndex,
+            messageSheetIndex = sheetIndex,
+            messageHasHeader = hasHeader,
+            messageCol = msgCol,
+            repeatSingleMessage = state.repeatSingleMessage,
+            selectAllByDefault = true
+        )
+    }
+
+    fun togglePhoneHasHeader(hasHeader: Boolean) {
+        val state = _uiState.value
+        val workbook = state.workbookData ?: return
+        val phoneSheet = workbook.sheets.getOrNull(state.phoneSheetIndex) ?: return
+        val newPhoneCol = ColumnDetector.detectSinglePhoneColumn(phoneSheet.rows, hasHeader)
+
+        val sameSheet = state.phoneSheetIndex == state.messageSheetIndex
+        val newMsgHasHeader = if (sameSheet) hasHeader else state.messageHasHeader
+        val newMsgCol = if (sameSheet) {
+            ColumnDetector.detectSingleMessageColumn(phoneSheet.rows, hasHeader)
+        } else {
+            state.messageColIndex
+        }
+
+        rebuildRows(
+            workbookData = workbook,
+            phoneSheetIndex = state.phoneSheetIndex,
+            phoneHasHeader = hasHeader,
+            phoneCol = newPhoneCol,
+            messageSheetIndex = state.messageSheetIndex,
+            messageHasHeader = newMsgHasHeader,
+            messageCol = newMsgCol,
+            repeatSingleMessage = state.repeatSingleMessage,
+            selectAllByDefault = true
+        )
+    }
+
+    fun toggleMessageHasHeader(hasHeader: Boolean) {
+        val state = _uiState.value
+        val workbook = state.workbookData ?: return
+        val msgSheet = workbook.sheets.getOrNull(state.messageSheetIndex) ?: return
+        val newMsgCol = ColumnDetector.detectSingleMessageColumn(msgSheet.rows, hasHeader)
+
+        val sameSheet = state.phoneSheetIndex == state.messageSheetIndex
+        val newPhoneHasHeader = if (sameSheet) hasHeader else state.phoneHasHeader
+        val newPhoneCol = if (sameSheet) {
+            ColumnDetector.detectSinglePhoneColumn(msgSheet.rows, hasHeader)
+        } else {
+            state.phoneColIndex
+        }
+
+        rebuildRows(
+            workbookData = workbook,
+            phoneSheetIndex = state.phoneSheetIndex,
+            phoneHasHeader = newPhoneHasHeader,
+            phoneCol = newPhoneCol,
+            messageSheetIndex = state.messageSheetIndex,
+            messageHasHeader = hasHeader,
+            messageCol = newMsgCol,
+            repeatSingleMessage = state.repeatSingleMessage,
+            selectAllByDefault = true
+        )
+    }
+
+    fun setPhoneColumn(colIndex: Int) {
         val state = _uiState.value
         val workbook = state.workbookData ?: return
         rebuildRows(
             workbookData = workbook,
-            sheetIndex = state.selectedSheetIndex,
-            hasHeader = state.hasHeader,
-            phoneCol = state.messageColIndex,
-            messageCol = state.phoneColIndex,
+            phoneSheetIndex = state.phoneSheetIndex,
+            phoneHasHeader = state.phoneHasHeader,
+            phoneCol = colIndex,
+            messageSheetIndex = state.messageSheetIndex,
+            messageHasHeader = state.messageHasHeader,
+            messageCol = state.messageColIndex,
+            repeatSingleMessage = state.repeatSingleMessage,
             selectAllByDefault = false
         )
     }
 
-    fun setColumns(phoneCol: Int, messageCol: Int) {
+    fun setMessageColumn(colIndex: Int) {
         val state = _uiState.value
         val workbook = state.workbookData ?: return
         rebuildRows(
             workbookData = workbook,
-            sheetIndex = state.selectedSheetIndex,
-            hasHeader = state.hasHeader,
-            phoneCol = phoneCol,
-            messageCol = messageCol,
+            phoneSheetIndex = state.phoneSheetIndex,
+            phoneHasHeader = state.phoneHasHeader,
+            phoneCol = state.phoneColIndex,
+            messageSheetIndex = state.messageSheetIndex,
+            messageHasHeader = state.messageHasHeader,
+            messageCol = colIndex,
+            repeatSingleMessage = state.repeatSingleMessage,
+            selectAllByDefault = false
+        )
+    }
+
+    fun swapPhoneAndMessageSources() {
+        val state = _uiState.value
+        val workbook = state.workbookData ?: return
+        rebuildRows(
+            workbookData = workbook,
+            phoneSheetIndex = state.messageSheetIndex,
+            phoneHasHeader = state.messageHasHeader,
+            phoneCol = state.messageColIndex,
+            messageSheetIndex = state.phoneSheetIndex,
+            messageHasHeader = state.phoneHasHeader,
+            messageCol = state.phoneColIndex,
+            repeatSingleMessage = state.repeatSingleMessage,
+            selectAllByDefault = false
+        )
+    }
+
+    fun toggleRepeatSingleMessage(repeat: Boolean) {
+        val state = _uiState.value
+        val workbook = state.workbookData ?: return
+        rebuildRows(
+            workbookData = workbook,
+            phoneSheetIndex = state.phoneSheetIndex,
+            phoneHasHeader = state.phoneHasHeader,
+            phoneCol = state.phoneColIndex,
+            messageSheetIndex = state.messageSheetIndex,
+            messageHasHeader = state.messageHasHeader,
+            messageCol = state.messageColIndex,
+            repeatSingleMessage = repeat,
             selectAllByDefault = false
         )
     }
 
     private fun rebuildRows(
         workbookData: WorkbookData,
-        sheetIndex: Int,
-        hasHeader: Boolean,
+        phoneSheetIndex: Int,
+        phoneHasHeader: Boolean,
         phoneCol: Int,
+        messageSheetIndex: Int,
+        messageHasHeader: Boolean,
         messageCol: Int,
+        repeatSingleMessage: Boolean,
         selectAllByDefault: Boolean
     ) {
-        val activeSheet = workbookData.sheets[sheetIndex]
-        val rawRows = activeSheet.rows
-        val maxCols = rawRows.maxOfOrNull { it.size } ?: 0
-        val maxColIndex = (maxCols - 1).coerceAtLeast(0)
-        val safePhoneCol = phoneCol.coerceIn(0, maxColIndex)
-        val safeMsgCol = messageCol.coerceIn(0, maxColIndex)
+        val phoneSheet = workbookData.sheets.getOrNull(phoneSheetIndex)
+        val messageSheet = workbookData.sheets.getOrNull(messageSheetIndex)
+        val phoneRawRows = phoneSheet?.rows.orEmpty()
+        val messageRawRows = messageSheet?.rows.orEmpty()
 
-        val headers = if (hasHeader && rawRows.isNotEmpty()) {
-            (0 until maxCols).map { col ->
-                rawRows.first().getOrNull(col)?.takeIf { it.isNotBlank() }
-                    ?: "Column ${col + 1}"
-            }
-        } else {
-            (0 until maxCols).map { col -> "Column ${col + 1}" }
-        }
+        val phoneHeaders = RowPairer.extractHeaders(phoneRawRows, phoneHasHeader)
+        val messageHeaders = RowPairer.extractHeaders(messageRawRows, messageHasHeader)
 
-        val dataRows = if (hasHeader) rawRows.drop(1) else rawRows
-        val previousSelection = if (!selectAllByDefault && sheetIndex == _uiState.value.selectedSheetIndex) {
+        val safePhoneCol = if (phoneHeaders.isEmpty()) 0 else phoneCol.coerceIn(0, phoneHeaders.lastIndex)
+        val safeMsgCol = if (messageHeaders.isEmpty()) 0 else messageCol.coerceIn(0, messageHeaders.lastIndex)
+
+        val phoneDataCount = (if (phoneHasHeader) phoneRawRows.drop(1) else phoneRawRows)
+            .count { it.getOrNull(safePhoneCol).orEmpty().isNotBlank() }
+        val messageNonEmptyCount = (if (messageHasHeader) messageRawRows.drop(1) else messageRawRows)
+            .count { it.getOrNull(safeMsgCol).orEmpty().isNotBlank() }
+
+        val canRepeat = phoneSheetIndex != messageSheetIndex && phoneDataCount > 1 && messageNonEmptyCount == 1
+        val effectiveRepeat = canRepeat && repeatSingleMessage
+
+        val previousSelection = if (!selectAllByDefault) {
             _uiState.value.rows.associate { it.id to it.selected }
         } else {
             emptyMap()
         }
 
-        val mapped = dataRows.mapIndexedNotNull { index, row ->
-            val phone = row.getOrNull(safePhoneCol).orEmpty().trim()
-            val msg = row.getOrNull(safeMsgCol).orEmpty().trim()
-            if (phone.isEmpty() && msg.isEmpty()) {
-                null
-            } else {
-                val id = index + 1
-                ContactMessageRow(
-                    id = id,
-                    rowNumber = id,
-                    phoneNumber = phone,
-                    message = msg,
-                    selected = if (selectAllByDefault) true else (previousSelection[id] ?: true)
-                )
-            }
-        }
+        val mapped = RowPairer.pairRows(
+            phoneRawRows = phoneRawRows,
+            phoneHasHeader = phoneHasHeader,
+            phoneColIndex = safePhoneCol,
+            messageRawRows = messageRawRows,
+            messageHasHeader = messageHasHeader,
+            messageColIndex = safeMsgCol,
+            repeatSingleMessage = effectiveRepeat,
+            previousSelection = previousSelection,
+            selectAllByDefault = selectAllByDefault
+        )
 
         val defaultCount = mapped.size.toString()
-        val sheetLabel = if (workbookData.sheets.size > 1) {
-            "${workbookData.sourceLabel} • ${activeSheet.name}"
+        val sourceSummary = if (phoneSheetIndex == messageSheetIndex) {
+            val name = phoneSheet?.name ?: workbookData.sourceLabel
+            if (workbookData.sheets.size > 1) "${workbookData.sourceLabel} • $name" else workbookData.sourceLabel
         } else {
-            workbookData.sourceLabel
+            "Mobile: ${phoneSheet?.name.orEmpty()} + Message: ${messageSheet?.name.orEmpty()}"
         }
 
         _uiState.update {
             it.copy(
                 isLoadingSheet = false,
                 workbookData = workbookData,
-                selectedSheetIndex = sheetIndex,
-                hasHeader = hasHeader,
+                phoneSheetIndex = phoneSheetIndex,
+                phoneHasHeader = phoneHasHeader,
                 phoneColIndex = safePhoneCol,
+                phoneColumnHeaders = phoneHeaders,
+                messageSheetIndex = messageSheetIndex,
+                messageHasHeader = messageHasHeader,
                 messageColIndex = safeMsgCol,
-                columnHeaders = headers,
+                messageColumnHeaders = messageHeaders,
+                repeatSingleMessage = effectiveRepeat,
+                canRepeatSingleMessage = canRepeat,
                 rows = mapped,
                 selectCountInput = defaultCount,
                 rangeStartInput = if (mapped.isNotEmpty()) "1" else "",
@@ -317,7 +436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sentCount = 0,
                 failedCount = 0,
                 totalToSend = 0,
-                statusBanner = "Loaded ${mapped.size} rows from $sheetLabel"
+                statusBanner = "Loaded ${mapped.size} rows ($sourceSummary)"
             )
         }
     }

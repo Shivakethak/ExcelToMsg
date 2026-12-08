@@ -81,10 +81,14 @@ fun ExcelToMsgScreen(
     onPickFile: () -> Unit,
     onGoogleUrlChange: (String) -> Unit,
     onLoadGoogleSheet: () -> Unit,
-    onSelectSheet: (Int) -> Unit,
-    onToggleHeader: (Boolean) -> Unit,
-    onSwapColumns: () -> Unit,
-    onSelectColumns: (phoneCol: Int, msgCol: Int) -> Unit,
+    onSelectPhoneSheet: (Int) -> Unit,
+    onSelectMessageSheet: (Int) -> Unit,
+    onTogglePhoneHeader: (Boolean) -> Unit,
+    onToggleMessageHeader: (Boolean) -> Unit,
+    onSelectPhoneColumn: (Int) -> Unit,
+    onSelectMessageColumn: (Int) -> Unit,
+    onSwapSources: () -> Unit,
+    onToggleRepeatSingleMessage: (Boolean) -> Unit,
     onCountInputChange: (String) -> Unit,
     onApplyFirstN: () -> Unit,
     onRangeStartChange: (String) -> Unit,
@@ -207,10 +211,14 @@ fun ExcelToMsgScreen(
                     SelectionAndMappingCard(
                         state = state,
                         selectedCount = selectedCount,
-                        onSelectSheet = onSelectSheet,
-                        onToggleHeader = onToggleHeader,
-                        onSwapColumns = onSwapColumns,
-                        onSelectColumns = onSelectColumns,
+                        onSelectPhoneSheet = onSelectPhoneSheet,
+                        onSelectMessageSheet = onSelectMessageSheet,
+                        onTogglePhoneHeader = onTogglePhoneHeader,
+                        onToggleMessageHeader = onToggleMessageHeader,
+                        onSelectPhoneColumn = onSelectPhoneColumn,
+                        onSelectMessageColumn = onSelectMessageColumn,
+                        onSwapSources = onSwapSources,
+                        onToggleRepeatSingleMessage = onToggleRepeatSingleMessage,
                         onCountInputChange = onCountInputChange,
                         onApplyFirstN = onApplyFirstN,
                         onRangeStartChange = onRangeStartChange,
@@ -338,10 +346,14 @@ private fun SourceCard(
 private fun SelectionAndMappingCard(
     state: MainUiState,
     selectedCount: Int,
-    onSelectSheet: (Int) -> Unit,
-    onToggleHeader: (Boolean) -> Unit,
-    onSwapColumns: () -> Unit,
-    onSelectColumns: (Int, Int) -> Unit,
+    onSelectPhoneSheet: (Int) -> Unit,
+    onSelectMessageSheet: (Int) -> Unit,
+    onTogglePhoneHeader: (Boolean) -> Unit,
+    onToggleMessageHeader: (Boolean) -> Unit,
+    onSelectPhoneColumn: (Int) -> Unit,
+    onSelectMessageColumn: (Int) -> Unit,
+    onSwapSources: () -> Unit,
+    onToggleRepeatSingleMessage: (Boolean) -> Unit,
     onCountInputChange: (String) -> Unit,
     onApplyFirstN: () -> Unit,
     onRangeStartChange: (String) -> Unit,
@@ -351,6 +363,7 @@ private fun SelectionAndMappingCard(
     onClearAll: () -> Unit
 ) {
     val sheets = state.workbookData?.sheets.orEmpty()
+    val sameSheet = state.phoneSheetIndex == state.messageSheetIndex
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -360,87 +373,91 @@ private fun SelectionAndMappingCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "2. Sheet, Columns & Row Selection",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "2. Sheet, Columns & Row Selection",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(
+                    onClick = onSwapSources,
+                    enabled = !state.isSending,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        Icons.Default.SwapHoriz,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Swap")
+                }
+            }
 
             if (sheets.isNotEmpty()) {
-                SheetDropdown(
+                FieldSourceSection(
+                    title = "Mobile Number Source",
                     sheets = sheets,
-                    selectedIndex = state.selectedSheetIndex,
+                    selectedSheetIndex = state.phoneSheetIndex,
+                    headers = state.phoneColumnHeaders,
+                    selectedColumnIndex = state.phoneColIndex,
+                    hasHeader = state.phoneHasHeader,
+                    showHeaderSwitch = true,
+                    headerSwitchLabel = if (sameSheet) "First row is header (both)" else "First row is header",
                     enabled = !state.isSending,
-                    onSelected = onSelectSheet
+                    onSelectSheet = onSelectPhoneSheet,
+                    onSelectColumn = onSelectPhoneColumn,
+                    onToggleHeader = onTogglePhoneHeader
+                )
+
+                FieldSourceSection(
+                    title = "Message Source",
+                    sheets = sheets,
+                    selectedSheetIndex = state.messageSheetIndex,
+                    headers = state.messageColumnHeaders,
+                    selectedColumnIndex = state.messageColIndex,
+                    hasHeader = state.messageHasHeader,
+                    showHeaderSwitch = !sameSheet,
+                    headerSwitchLabel = "First row is header",
+                    enabled = !state.isSending,
+                    onSelectSheet = onSelectMessageSheet,
+                    onSelectColumn = onSelectMessageColumn,
+                    onToggleHeader = onToggleMessageHeader
                 )
             }
 
-            if (state.rows.isNotEmpty()) {
+            if (sameSheet && state.phoneColumnHeaders.size > 1 && state.phoneColIndex == state.messageColIndex) {
+                Text(
+                    text = "Note: Mobile Number and Message currently point to the same column.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            if (state.canRepeatSingleMessage) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("First row is header", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
-                        checked = state.hasHeader,
-                        onCheckedChange = onToggleHeader,
-                        enabled = !state.isSending
-                    )
-                }
-
-                if (state.columnHeaders.size > 2) {
                     Text(
-                        text = "Detected ${state.columnHeaders.size} columns. Pick Mobile Number and Message columns:",
+                        text = "Use this single message for all numbers",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Column pickers
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ColumnDropdown(
-                        label = "Mobile Number Col",
-                        headers = state.columnHeaders,
-                        selectedIndex = state.phoneColIndex,
-                        enabled = !state.isSending,
-                        onSelected = { newPhoneCol ->
-                            onSelectColumns(newPhoneCol, state.messageColIndex)
-                        },
                         modifier = Modifier.weight(1f)
                     )
-
-                    IconButton(
-                        onClick = onSwapColumns,
+                    Switch(
+                        checked = state.repeatSingleMessage,
+                        onCheckedChange = onToggleRepeatSingleMessage,
                         enabled = !state.isSending
-                    ) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = "Swap columns")
-                    }
-
-                    ColumnDropdown(
-                        label = "Message Col",
-                        headers = state.columnHeaders,
-                        selectedIndex = state.messageColIndex,
-                        enabled = !state.isSending,
-                        onSelected = { newMsgCol ->
-                            onSelectColumns(state.phoneColIndex, newMsgCol)
-                        },
-                        modifier = Modifier.weight(1f)
                     )
                 }
+            }
 
-                if (state.columnHeaders.size > 1 && state.phoneColIndex == state.messageColIndex) {
-                    Text(
-                        text = "Note: Mobile Number and Message currently point to the same column.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-
+            if (state.rows.isNotEmpty()) {
                 HorizontalDivider()
 
                 // Select First N rows
@@ -524,10 +541,89 @@ private fun SelectionAndMappingCard(
                 }
             } else {
                 Text(
-                    text = "This sheet has no rows. Choose another sheet above or load a different file.",
+                    text = "No data rows found for the selected sheet/column combination.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FieldSourceSection(
+    title: String,
+    sheets: List<SheetTab>,
+    selectedSheetIndex: Int,
+    headers: List<String>,
+    selectedColumnIndex: Int,
+    hasHeader: Boolean,
+    showHeaderSwitch: Boolean,
+    headerSwitchLabel: String,
+    enabled: Boolean,
+    onSelectSheet: (Int) -> Unit,
+    onSelectColumn: (Int) -> Unit,
+    onToggleHeader: (Boolean) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (showHeaderSwitch && headers.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = headerSwitchLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Switch(
+                            checked = hasHeader,
+                            onCheckedChange = onToggleHeader,
+                            enabled = enabled
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SheetDropdown(
+                    sheets = sheets,
+                    selectedIndex = selectedSheetIndex,
+                    enabled = enabled,
+                    onSelected = onSelectSheet,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (headers.isNotEmpty()) {
+                    ColumnDropdown(
+                        label = "Column (${headers.size})",
+                        headers = headers,
+                        selectedIndex = selectedColumnIndex,
+                        enabled = enabled,
+                        onSelected = onSelectColumn,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -538,21 +634,22 @@ private fun SheetDropdown(
     sheets: List<SheetTab>,
     selectedIndex: Int,
     enabled: Boolean,
-    onSelected: (Int) -> Unit
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
     val activeSheet = sheets.getOrNull(selectedIndex)
     val labelText = if (sheets.size > 1) {
-        "Sheet (${selectedIndex + 1} of ${sheets.size})"
+        "Sheet (${selectedIndex + 1}/${sheets.size})"
     } else {
         "Sheet"
     }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = modifier) {
         OutlinedButton(
             onClick = { expanded = true },
             enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -569,11 +666,15 @@ private fun SheetDropdown(
                         text = activeSheet?.name ?: "Sheet 1",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium
                     )
                 }
-                Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose sheet")
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = "Choose sheet",
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
 
