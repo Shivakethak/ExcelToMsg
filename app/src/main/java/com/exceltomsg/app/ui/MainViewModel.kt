@@ -12,7 +12,8 @@ import com.exceltomsg.app.model.ColumnDetector
 import com.exceltomsg.app.model.ContactMessageRow
 import com.exceltomsg.app.model.RowSendStatus
 import com.exceltomsg.app.model.SendMode
-import com.exceltomsg.app.model.SheetData
+import com.exceltomsg.app.model.SheetTab
+import com.exceltomsg.app.model.WorkbookData
 import com.exceltomsg.app.sms.DirectSmsDispatcher
 import com.exceltomsg.app.sms.SmsResult
 import com.exceltomsg.app.sms.launchSmsComposer
@@ -32,7 +33,8 @@ import java.io.ByteArrayInputStream
 data class MainUiState(
     val isLoadingSheet: Boolean = false,
     val googleSheetUrl: String = "",
-    val sheetData: SheetData? = null,
+    val workbookData: WorkbookData? = null,
+    val selectedSheetIndex: Int = 0,
     val hasHeader: Boolean = true,
     val phoneColIndex: Int = 0,
     val messageColIndex: Int = 1,
@@ -85,7 +87,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val isZipXlsx = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
                 val lowerName = displayName.lowercase()
 
-                val rawRows = withContext(Dispatchers.Default) {
+                val sheets = withContext(Dispatchers.Default) {
                     when {
                         lowerName.endsWith(".xls") && !isZipXlsx -> {
                             throw IllegalArgumentException(
@@ -93,15 +95,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         lowerName.endsWith(".xlsx") || isZipXlsx -> {
-                            XlsxParser.parse(ByteArrayInputStream(bytes))
+                            XlsxParser.parseWorkbook(ByteArrayInputStream(bytes))
                         }
                         else -> {
-                            CsvParser.parse(ByteArrayInputStream(bytes))
+                            val csvRows = CsvParser.parse(ByteArrayInputStream(bytes))
+                            listOf(SheetTab(name = displayName, rows = csvRows))
                         }
                     }
                 }
 
-                applyLoadedSheet(SheetData(sourceLabel = displayName, rawRows = rawRows))
+                val firstNonEmptyIdx = sheets.indexOfFirst { it.rows.isNotEmpty() }.coerceAtLeast(0)
+                applyLoadedWorkbook(
+                    workbookData = WorkbookData(sourceLabel = displayName, sheets = sheets),
+                    initialSheetIndex = firstNonEmptyIdx
+                )
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -123,8 +130,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingSheet = true, errorMessage = null, statusBanner = null) }
             try {
-                val rawRows = GoogleSheetFetcher.fetchRows(url)
-                applyLoadedSheet(SheetData(sourceLabel = "Google Sheet", rawRows = rawRows))
+                val result = GoogleSheetFetcher.fetchWorkbook(url)
+                applyLoadedWorkbook(
+                    workbookData = WorkbookData(sourceLabel = "Google Sheet", sheets = result.sheets),
+                    initialSheetIndex = result.initialSheetIndex
+                )
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -136,21 +146,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyLoadedSheet(sheetData: SheetData) {
-        if (sheetData.rawRows.isEmpty()) {
+    private fun applyLoadedWorkbook(workbookData: WorkbookData, initialSheetIndex: Int) {
+        if (workbookData.sheets.isEmpty() || workbookData.sheets.all { it.rows.isEmpty() }) {
             _uiState.update {
                 it.copy(
                     isLoadingSheet = false,
-                    errorMessage = "The selected sheet has no non-empty rows."
+                    errorMessage = "No non-empty rows found in ${workbookData.sourceLabel}."
                 )
             }
             return
         }
 
-        val hasHeader = ColumnDetector.looksLikeHeader(sheetData.rawRows.first())
-        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(sheetData.rawRows, hasHeader)
+        val safeIndex = initialSheetIndex.coerceIn(0, workbookData.sheets.lastIndex)
+        activateSheet(workbookData = workbookData, sheetIndex = safeIndex)
+    }
+
+    fun selectSheet(sheetIndex: Int) {
+        if (_uiState.value.isSending) return
+        val workbook = _uiState.value.workbookData ?: return
+        if (sheetIndex !in workbook.sheets.indices) return
+        activateSheet(workbookData = workbook, sheetIndex = sheetIndex)
+    }
+
+    private fun activateSheet(workbookData: WorkbookData, sheetIndex: Int) {
+        val activeSheet = workbookData.sheets[sheetIndex]
+        if (activeSheet.rows.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isLoadingSheet = false,
+                    workbookData = workbookData,
+                    selectedSheetIndex = sheetIndex,
+                    hasHeader = false,
+                    phoneColIndex = 0,
+                    messageColIndex = 0,
+                    columnHeaders = emptyList(),
+                    rows = emptyList(),
+                    selectCountInput = "0",
+                    rangeStartInput = "",
+                    rangeEndInput = "",
+                    sentCount = 0,
+                    failedCount = 0,
+                    totalToSend = 0,
+                    statusBanner = "Sheet '${activeSheet.name}' has no rows. Pick another sheet."
+                )
+            }
+            return
+        }
+
+        val hasHeader = ColumnDetector.looksLikeHeader(activeSheet.rows.first())
+        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(activeSheet.rows, hasHeader)
         rebuildRows(
-            sheetData = sheetData,
+            workbookData = workbookData,
+            sheetIndex = sheetIndex,
             hasHeader = hasHeader,
             phoneCol = phoneCol,
             messageCol = msgCol,
@@ -159,10 +206,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleHasHeader(hasHeader: Boolean) {
-        val sheet = _uiState.value.sheetData ?: return
-        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(sheet.rawRows, hasHeader)
+        val state = _uiState.value
+        val workbook = state.workbookData ?: return
+        val activeSheet = workbook.sheets.getOrNull(state.selectedSheetIndex) ?: return
+        val (phoneCol, msgCol) = ColumnDetector.detectPhoneAndMessageColumns(activeSheet.rows, hasHeader)
         rebuildRows(
-            sheetData = sheet,
+            workbookData = workbook,
+            sheetIndex = state.selectedSheetIndex,
             hasHeader = hasHeader,
             phoneCol = phoneCol,
             messageCol = msgCol,
@@ -172,9 +222,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun swapColumns() {
         val state = _uiState.value
-        val sheet = state.sheetData ?: return
+        val workbook = state.workbookData ?: return
         rebuildRows(
-            sheetData = sheet,
+            workbookData = workbook,
+            sheetIndex = state.selectedSheetIndex,
             hasHeader = state.hasHeader,
             phoneCol = state.messageColIndex,
             messageCol = state.phoneColIndex,
@@ -183,10 +234,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setColumns(phoneCol: Int, messageCol: Int) {
-        val sheet = _uiState.value.sheetData ?: return
+        val state = _uiState.value
+        val workbook = state.workbookData ?: return
         rebuildRows(
-            sheetData = sheet,
-            hasHeader = _uiState.value.hasHeader,
+            workbookData = workbook,
+            sheetIndex = state.selectedSheetIndex,
+            hasHeader = state.hasHeader,
             phoneCol = phoneCol,
             messageCol = messageCol,
             selectAllByDefault = false
@@ -194,28 +247,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun rebuildRows(
-        sheetData: SheetData,
+        workbookData: WorkbookData,
+        sheetIndex: Int,
         hasHeader: Boolean,
         phoneCol: Int,
         messageCol: Int,
         selectAllByDefault: Boolean
     ) {
-        val maxCols = sheetData.rawRows.maxOfOrNull { it.size } ?: 0
-        val headers = if (hasHeader && sheetData.rawRows.isNotEmpty()) {
+        val activeSheet = workbookData.sheets[sheetIndex]
+        val rawRows = activeSheet.rows
+        val maxCols = rawRows.maxOfOrNull { it.size } ?: 0
+        val maxColIndex = (maxCols - 1).coerceAtLeast(0)
+        val safePhoneCol = phoneCol.coerceIn(0, maxColIndex)
+        val safeMsgCol = messageCol.coerceIn(0, maxColIndex)
+
+        val headers = if (hasHeader && rawRows.isNotEmpty()) {
             (0 until maxCols).map { col ->
-                sheetData.rawRows.first().getOrNull(col)?.takeIf { it.isNotBlank() }
+                rawRows.first().getOrNull(col)?.takeIf { it.isNotBlank() }
                     ?: "Column ${col + 1}"
             }
         } else {
             (0 until maxCols).map { col -> "Column ${col + 1}" }
         }
 
-        val dataRows = if (hasHeader) sheetData.rawRows.drop(1) else sheetData.rawRows
-        val previousSelection = _uiState.value.rows.associate { it.id to it.selected }
+        val dataRows = if (hasHeader) rawRows.drop(1) else rawRows
+        val previousSelection = if (!selectAllByDefault && sheetIndex == _uiState.value.selectedSheetIndex) {
+            _uiState.value.rows.associate { it.id to it.selected }
+        } else {
+            emptyMap()
+        }
 
         val mapped = dataRows.mapIndexedNotNull { index, row ->
-            val phone = row.getOrNull(phoneCol).orEmpty().trim()
-            val msg = row.getOrNull(messageCol).orEmpty().trim()
+            val phone = row.getOrNull(safePhoneCol).orEmpty().trim()
+            val msg = row.getOrNull(safeMsgCol).orEmpty().trim()
             if (phone.isEmpty() && msg.isEmpty()) {
                 null
             } else {
@@ -231,13 +295,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val defaultCount = mapped.size.toString()
+        val sheetLabel = if (workbookData.sheets.size > 1) {
+            "${workbookData.sourceLabel} • ${activeSheet.name}"
+        } else {
+            workbookData.sourceLabel
+        }
+
         _uiState.update {
             it.copy(
                 isLoadingSheet = false,
-                sheetData = sheetData,
+                workbookData = workbookData,
+                selectedSheetIndex = sheetIndex,
                 hasHeader = hasHeader,
-                phoneColIndex = phoneCol,
-                messageColIndex = messageCol,
+                phoneColIndex = safePhoneCol,
+                messageColIndex = safeMsgCol,
                 columnHeaders = headers,
                 rows = mapped,
                 selectCountInput = defaultCount,
@@ -246,7 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sentCount = 0,
                 failedCount = 0,
                 totalToSend = 0,
-                statusBanner = "Loaded ${mapped.size} rows from ${sheetData.sourceLabel}"
+                statusBanner = "Loaded ${mapped.size} rows from $sheetLabel"
             )
         }
     }

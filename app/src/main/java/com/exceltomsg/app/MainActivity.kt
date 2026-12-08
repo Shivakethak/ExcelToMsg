@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onGoogleUrlChange = viewModel::updateGoogleSheetUrl,
                     onLoadGoogleSheet = viewModel::loadFromGoogleSheet,
+                    onSelectSheet = viewModel::selectSheet,
                     onToggleHeader = viewModel::toggleHasHeader,
                     onSwapColumns = viewModel::swapColumns,
                     onSelectColumns = viewModel::setColumns,

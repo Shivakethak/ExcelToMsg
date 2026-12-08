@@ -1,11 +1,12 @@
 # ExcelToMsg (Android App)
 
-An Android app (Kotlin + Jetpack Compose) that imports a 2-column **Excel (`.xlsx`)**, **CSV (`.csv`)**, or **Google Sheet** containing **Mobile Number** and **Message**, lets you choose how many rows (or an exact row range / individual checkboxes) to send, and sends the messages to the respective mobile numbers.
+An Android app (Kotlin + Jetpack Compose) that imports an **Excel (`.xlsx`)**, **CSV (`.csv`)**, or **Google Sheet** workbook (with 1 or more sheets and 2 or more columns), lets you choose the **Sheet**, pick the **Mobile Number** and **Message** columns via dropdowns, choose how many rows (or an exact row range / individual checkboxes) to send, and sends the messages to the respective mobile numbers.
 
 ## Features
 - **Import Excel / CSV**: Pick `.xlsx` or `.csv` files directly from your phone.
 - **Import Google Sheets**: Paste any Google Sheet link shared with *"Anyone with the link can view"*.
-- **Smart Column Mapping**: Auto-detects `Mobile Number` and `Message` columns (in either column order) with manual swap/dropdown controls.
+- **Multi-Sheet Selector**: Choose which sheet/tab to load from multi-sheet Excel workbooks and Google Sheets via a dropdown.
+- **Multi-Column Dropdown Mapping**: Supports sheets with 2 or more columns—auto-detects `Mobile Number` and `Message` columns with dropdown pickers and a quick swap button.
 - **Flexible Row Selection**:
   - **Select first N rows**
   - **Select row range** (`From` – `To`)

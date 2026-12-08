@@ -1,6 +1,7 @@
 package com.exceltomsg.app.data
 
 import android.util.Xml
+import com.exceltomsg.app.model.SheetTab
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -10,13 +11,22 @@ import java.util.zip.ZipInputStream
 
 /**
  * Lightweight, zero-dependency .xlsx parser using ZipInputStream + XmlPullParser.
- * Reads the first worksheet and resolves sharedStrings, inlineStr, and numeric values cleanly.
+ * Reads all worksheets in workbook tab order and resolves sharedStrings, inlineStr, and numeric values cleanly.
  */
 object XlsxParser {
 
     private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024 // 20 MB per XML entry
 
+    private data class WorkbookSheetRef(
+        val name: String,
+        val relId: String
+    )
+
     fun parse(inputStream: InputStream): List<List<String>> {
+        return parseWorkbook(inputStream).firstOrNull()?.rows ?: emptyList()
+    }
+
+    fun parseWorkbook(inputStream: InputStream): List<SheetTab> {
         val entries = readZipEntries(inputStream)
         if (entries.isEmpty()) {
             throw IllegalArgumentException("File is empty or not a valid .xlsx workbook.")
@@ -26,13 +36,20 @@ object XlsxParser {
             ?.let { parseSharedStrings(it) }
             ?: emptyList()
 
-        val worksheetPath = resolveFirstWorksheetPath(entries)
-            ?: throw IllegalArgumentException("No worksheet found in .xlsx file.")
+        val sheetTargets = resolveAllWorksheetPaths(entries)
+        if (sheetTargets.isEmpty()) {
+            throw IllegalArgumentException("No worksheets found in .xlsx file.")
+        }
 
-        val sheetBytes = entries[worksheetPath]
-            ?: throw IllegalArgumentException("Could not read worksheet: $worksheetPath")
-
-        return parseWorksheet(sheetBytes, sharedStrings)
+        return sheetTargets.map { (sheetName, path) ->
+            val sheetBytes = entries[path]
+            val rows = if (sheetBytes != null) {
+                parseWorksheet(sheetBytes, sharedStrings)
+            } else {
+                emptyList()
+            }
+            SheetTab(name = sheetName, rows = rows)
+        }
     }
 
     private fun readZipEntries(inputStream: InputStream): Map<String, ByteArray> {
@@ -68,58 +85,69 @@ object XlsxParser {
         return result
     }
 
-    private fun resolveFirstWorksheetPath(entries: Map<String, ByteArray>): String? {
+    private fun resolveAllWorksheetPaths(entries: Map<String, ByteArray>): List<Pair<String, String>> {
         val workbookBytes = entries["xl/workbook.xml"]
         val relsBytes = entries["xl/_rels/workbook.xml.rels"]
 
         if (workbookBytes != null && relsBytes != null) {
-            val firstSheetRelId = parseFirstSheetRelId(workbookBytes)
-            if (firstSheetRelId != null) {
-                val target = parseRelTarget(relsBytes, firstSheetRelId)
-                if (target != null) {
-                    val normalized = if (target.startsWith("/")) {
-                        target.trimStart('/')
-                    } else if (target.startsWith("xl/")) {
-                        target
-                    } else {
-                        "xl/${target.trimStart('/', '.')}"
-                    }
-                    if (entries.containsKey(normalized)) {
-                        return normalized
-                    }
+            val refs = parseWorkbookSheetRefs(workbookBytes)
+            val rels = parseAllRelTargets(relsBytes)
+            val resolved = refs.mapNotNull { ref ->
+                val target = rels[ref.relId] ?: return@mapNotNull null
+                val normalized = normalizeWorksheetTarget(target)
+                if (entries.containsKey(normalized)) {
+                    ref.name to normalized
+                } else {
+                    null
                 }
             }
-        }
-
-        if (entries.containsKey("xl/worksheets/sheet1.xml")) {
-            return "xl/worksheets/sheet1.xml"
+            if (resolved.isNotEmpty()) {
+                return resolved
+            }
         }
 
         return entries.keys
             .filter { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
             .sorted()
-            .firstOrNull()
+            .mapIndexed { index, path -> "Sheet ${index + 1}" to path }
     }
 
-    private fun parseFirstSheetRelId(workbookBytes: ByteArray): String? {
+    private fun normalizeWorksheetTarget(target: String): String {
+        return when {
+            target.startsWith("/") -> target.trimStart('/')
+            target.startsWith("xl/") -> target
+            else -> "xl/${target.trimStart('/', '.')}"
+        }
+    }
+
+    private fun parseWorkbookSheetRefs(workbookBytes: ByteArray): List<WorkbookSheetRef> {
+        val refs = mutableListOf<WorkbookSheetRef>()
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
         parser.setInput(ByteArrayInputStream(workbookBytes), "UTF-8")
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG && parser.name == "sheet") {
+                val name = parser.getAttributeValue(null, "name")?.takeIf { it.isNotBlank() }
+                    ?: "Sheet ${refs.size + 1}"
+                var relId: String? = null
                 for (i in 0 until parser.attributeCount) {
                     if (parser.getAttributeName(i) == "id") {
-                        return parser.getAttributeValue(i)
+                        relId = parser.getAttributeValue(i)
+                        break
                     }
+                }
+                if (relId != null) {
+                    refs.add(WorkbookSheetRef(name = name, relId = relId))
                 }
             }
             event = parser.next()
         }
-        return null
+        return refs
     }
 
-    private fun parseRelTarget(relsBytes: ByteArray, relId: String): String? {
+    private fun parseAllRelTargets(relsBytes: ByteArray): Map<String, String> {
+        val rels = mutableMapOf<String, String>()
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(ByteArrayInputStream(relsBytes), "UTF-8")
@@ -127,13 +155,14 @@ object XlsxParser {
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG && parser.name == "Relationship") {
                 val id = parser.getAttributeValue(null, "Id")
-                if (id == relId) {
-                    return parser.getAttributeValue(null, "Target")
+                val target = parser.getAttributeValue(null, "Target")
+                if (id != null && target != null) {
+                    rels[id] = target
                 }
             }
             event = parser.next()
         }
-        return null
+        return rels
     }
 
     private fun parseSharedStrings(bytes: ByteArray): List<String> {
@@ -260,7 +289,6 @@ object XlsxParser {
 
     private fun formatNumericCell(raw: String): String {
         if (raw.isEmpty()) return ""
-        // Prevent scientific notation or ".0" on phone numbers stored as numeric cells
         return try {
             if (raw.contains('E', ignoreCase = true) || raw.endsWith(".0")) {
                 BigDecimal(raw).stripTrailingZeros().toPlainString()

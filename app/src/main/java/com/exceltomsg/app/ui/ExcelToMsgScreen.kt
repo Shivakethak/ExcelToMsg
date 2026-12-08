@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Error
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.exceltomsg.app.model.ContactMessageRow
 import com.exceltomsg.app.model.RowSendStatus
 import com.exceltomsg.app.model.SendMode
+import com.exceltomsg.app.model.SheetTab
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,6 +81,7 @@ fun ExcelToMsgScreen(
     onPickFile: () -> Unit,
     onGoogleUrlChange: (String) -> Unit,
     onLoadGoogleSheet: () -> Unit,
+    onSelectSheet: (Int) -> Unit,
     onToggleHeader: (Boolean) -> Unit,
     onSwapColumns: () -> Unit,
     onSelectColumns: (phoneCol: Int, msgCol: Int) -> Unit,
@@ -198,12 +201,13 @@ fun ExcelToMsgScreen(
                 )
             }
 
-            // 2. Column Mapping & Row Selection Card
-            if (state.rows.isNotEmpty()) {
+            // 2. Sheet, Column Mapping & Row Selection Card
+            if (state.workbookData != null) {
                 item {
                     SelectionAndMappingCard(
                         state = state,
                         selectedCount = selectedCount,
+                        onSelectSheet = onSelectSheet,
                         onToggleHeader = onToggleHeader,
                         onSwapColumns = onSwapColumns,
                         onSelectColumns = onSelectColumns,
@@ -216,7 +220,9 @@ fun ExcelToMsgScreen(
                         onClearAll = onClearAll
                     )
                 }
+            }
 
+            if (state.rows.isNotEmpty()) {
                 // 3. Send Controls Card
                 item {
                     SendControlsCard(
@@ -332,6 +338,7 @@ private fun SourceCard(
 private fun SelectionAndMappingCard(
     state: MainUiState,
     selectedCount: Int,
+    onSelectSheet: (Int) -> Unit,
     onToggleHeader: (Boolean) -> Unit,
     onSwapColumns: () -> Unit,
     onSelectColumns: (Int, Int) -> Unit,
@@ -343,6 +350,8 @@ private fun SelectionAndMappingCard(
     onSelectAll: () -> Unit,
     onClearAll: () -> Unit
 ) {
+    val sheets = state.workbookData?.sheets.orEmpty()
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -352,140 +361,234 @@ private fun SelectionAndMappingCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "2. Columns & Row Selection",
+                text = "2. Sheet, Columns & Row Selection",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("First row is header", style = MaterialTheme.typography.bodyMedium)
-                Switch(
-                    checked = state.hasHeader,
-                    onCheckedChange = onToggleHeader,
-                    enabled = !state.isSending
+            if (sheets.isNotEmpty()) {
+                SheetDropdown(
+                    sheets = sheets,
+                    selectedIndex = state.selectedSheetIndex,
+                    enabled = !state.isSending,
+                    onSelected = onSelectSheet
                 )
             }
 
-            // Column pickers
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ColumnDropdown(
-                    label = "Mobile Col",
-                    headers = state.columnHeaders,
-                    selectedIndex = state.phoneColIndex,
-                    enabled = !state.isSending,
-                    onSelected = { newPhoneCol ->
-                        onSelectColumns(newPhoneCol, state.messageColIndex)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-
-                IconButton(
-                    onClick = onSwapColumns,
-                    enabled = !state.isSending
+            if (state.rows.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.SwapHoriz, contentDescription = "Swap columns")
+                    Text("First row is header", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = state.hasHeader,
+                        onCheckedChange = onToggleHeader,
+                        enabled = !state.isSending
+                    )
                 }
 
-                ColumnDropdown(
-                    label = "Message Col",
-                    headers = state.columnHeaders,
-                    selectedIndex = state.messageColIndex,
-                    enabled = !state.isSending,
-                    onSelected = { newMsgCol ->
-                        onSelectColumns(state.phoneColIndex, newMsgCol)
-                    },
-                    modifier = Modifier.weight(1f)
+                if (state.columnHeaders.size > 2) {
+                    Text(
+                        text = "Detected ${state.columnHeaders.size} columns. Pick Mobile Number and Message columns:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Column pickers
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ColumnDropdown(
+                        label = "Mobile Number Col",
+                        headers = state.columnHeaders,
+                        selectedIndex = state.phoneColIndex,
+                        enabled = !state.isSending,
+                        onSelected = { newPhoneCol ->
+                            onSelectColumns(newPhoneCol, state.messageColIndex)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    IconButton(
+                        onClick = onSwapColumns,
+                        enabled = !state.isSending
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = "Swap columns")
+                    }
+
+                    ColumnDropdown(
+                        label = "Message Col",
+                        headers = state.columnHeaders,
+                        selectedIndex = state.messageColIndex,
+                        enabled = !state.isSending,
+                        onSelected = { newMsgCol ->
+                            onSelectColumns(state.phoneColIndex, newMsgCol)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (state.columnHeaders.size > 1 && state.phoneColIndex == state.messageColIndex) {
+                    Text(
+                        text = "Note: Mobile Number and Message currently point to the same column.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                HorizontalDivider()
+
+                // Select First N rows
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = state.selectCountInput,
+                        onValueChange = onCountInputChange,
+                        label = { Text("Number of rows (first N)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        enabled = !state.isSending,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = onApplyFirstN,
+                        enabled = !state.isSending
+                    ) {
+                        Text("Select N")
+                    }
+                }
+
+                // Select Range
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = state.rangeStartInput,
+                        onValueChange = onRangeStartChange,
+                        label = { Text("From row") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        enabled = !state.isSending,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = state.rangeEndInput,
+                        onValueChange = onRangeEndChange,
+                        label = { Text("To row") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        enabled = !state.isSending,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = onApplyRange,
+                        enabled = !state.isSending
+                    ) {
+                        Text("Range")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onSelectAll,
+                        enabled = !state.isSending,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("All (${state.rows.size})")
+                    }
+                    OutlinedButton(
+                        onClick = onClearAll,
+                        enabled = !state.isSending,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear ($selectedCount)")
+                    }
+                }
+            } else {
+                Text(
+                    text = "This sheet has no rows. Choose another sheet above or load a different file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
 
-            HorizontalDivider()
+@Composable
+private fun SheetDropdown(
+    sheets: List<SheetTab>,
+    selectedIndex: Int,
+    enabled: Boolean,
+    onSelected: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val activeSheet = sheets.getOrNull(selectedIndex)
+    val labelText = if (sheets.size > 1) {
+        "Sheet (${selectedIndex + 1} of ${sheets.size})"
+    } else {
+        "Sheet"
+    }
 
-            // Select First N rows
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = state.selectCountInput,
-                    onValueChange = onCountInputChange,
-                    label = { Text("Number of rows (first N)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    enabled = !state.isSending,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = onApplyFirstN,
-                    enabled = !state.isSending
-                ) {
-                    Text("Select N")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = activeSheet?.name ?: "Sheet 1",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
+                Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose sheet")
             }
+        }
 
-            // Select Range
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = state.rangeStartInput,
-                    onValueChange = onRangeStartChange,
-                    label = { Text("From row") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    enabled = !state.isSending,
-                    modifier = Modifier.weight(1f)
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            sheets.forEachIndexed { idx, sheet ->
+                DropdownMenuItem(
+                    text = { Text("${idx + 1}. ${sheet.name} (${sheet.rows.size} rows)") },
+                    onClick = {
+                        expanded = false
+                        onSelected(idx)
+                    }
                 )
-                OutlinedTextField(
-                    value = state.rangeEndInput,
-                    onValueChange = onRangeEndChange,
-                    label = { Text("To row") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    enabled = !state.isSending,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedButton(
-                    onClick = onApplyRange,
-                    enabled = !state.isSending
-                ) {
-                    Text("Range")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onSelectAll,
-                    enabled = !state.isSending,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("All (${state.rows.size})")
-                }
-                OutlinedButton(
-                    onClick = onClearAll,
-                    enabled = !state.isSending,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Clear ($selectedCount)")
-                }
             }
         }
     }
@@ -501,7 +604,7 @@ private fun ColumnDropdown(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val currentTitle = headers.getOrNull(selectedIndex) ?: "Col ${selectedIndex + 1}"
+    val currentTitle = headers.getOrNull(selectedIndex) ?: "Column ${selectedIndex + 1}"
 
     Box(modifier = modifier) {
         OutlinedButton(
@@ -510,18 +613,28 @@ private fun ColumnDropdown(
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = currentTitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${selectedIndex + 1}. $currentTitle",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = "Select column",
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -532,7 +645,7 @@ private fun ColumnDropdown(
         ) {
             headers.forEachIndexed { idx, title ->
                 DropdownMenuItem(
-                    text = { Text("${idx + 1}. $title") },
+                    text = { Text("Col ${idx + 1}: $title") },
                     onClick = {
                         expanded = false
                         onSelected(idx)
